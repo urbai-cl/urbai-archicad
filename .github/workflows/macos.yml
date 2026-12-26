@@ -1,0 +1,30 @@
+name: Compilar macOS
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - run: npm ci
+      - run: npm run build
+      - run: pip install "cmake<4" -r installer/requirements-build.txt
+      - run: python scripts/deps.py
+      - run: bash scripts/verify-mac.sh
+      - run: python installer/build.py
+      - run: python installer/test_install.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Urbai-macOS
+          path: |
+            artifacts/*-registered.zip
+            artifacts/Urbai-Installer-macOS-arm64.zip
+          if-no-files-found: error

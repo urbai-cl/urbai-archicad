@@ -13,12 +13,13 @@ import archicad as ac
 
 MAC = sys.platform == 'darwin'
 DATA = Path(__file__).resolve().parent
-VERSION = json.loads((DATA / 'config.json').read_text(encoding='utf8'))['version']
+CONFIG = DATA if getattr(sys, 'frozen', False) else DATA.parent
+VERSION = json.loads((CONFIG / 'config.json').read_text(encoding='utf8'))['version']
 ROOT = (Path.home() / 'Library/Application Support' if MAC else Path(os.environ['LOCALAPPDATA'])) / 'Urbai'
 MOTOR = Path.home() / '.urbai-archicad/processor-v1'
 NAME = 'Urbai.bundle' if MAC else 'Urbai.apx'
 GUIDE = 'https://www.urbai.cl/archicad'
-RELEASES = 'https://github.com/urbai-cl/urbai-archicad/releases/latest'
+RELEASES = 'https://github.com/urbai-cl/urbai-archicad/releases'
 
 
 def payload(v):

@@ -5,7 +5,10 @@ import hashlib
 import json
 import platform
 from pathlib import Path
-import resource
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 import struct
 import sys
 import time
@@ -620,7 +623,7 @@ def process(source, output):
         metrics = {"metrics_version": METRICS_VERSION, "failed": True}
     write_json(output / "metrics.json", metrics)
     completed = time.perf_counter()
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else 0
     summary = {
         "processor_version": "0.1.0", "ifcopenshell_version": ifcopenshell.version,
         "python_version": platform.python_version(), "schema": model.schema,
