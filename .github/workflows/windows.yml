@@ -1,12 +1,9 @@
-name: Validar Windows
+name: Compilar Windows
 on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   windows:
-    strategy:
-      matrix:
-        version: ['29', '30']
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -21,11 +18,14 @@ jobs:
           arch: x64
       - run: npm ci
       - run: npm run build
-      - run: pip install "cmake<4"
-      - run: python scripts/deps.py --version ${{ matrix.version }}
-      - run: ./scripts/verify-windows.ps1 -Version ${{ matrix.version }}
+      - run: pip install "cmake<4" -r installer/requirements-build.txt
+      - run: python scripts/deps.py
+      - run: ./scripts/verify-windows.ps1
+      - run: python installer/build.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Urbai-AC${{ matrix.version }}-Windows-registered
-          path: artifacts/*-registered.zip
+          name: Urbai-Windows
+          path: |
+            artifacts/*-registered.zip
+            artifacts/Urbai-Installer-Windows-x64.exe
           if-no-files-found: error
