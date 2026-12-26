@@ -19,7 +19,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: pip install "cmake<4" -r installer/requirements-build.txt
-      - run: uv pip install --system --only-binary :all: -r installer/motor/requirements.txt
+      - run: uv pip install --system --only-binary=":all:" -r installer/motor/requirements.txt
       - run: python -I installer/motor/process_ifc.py --help
       - run: python installer/test_install.py
       - run: python scripts/deps.py
