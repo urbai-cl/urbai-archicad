@@ -1,0 +1,19 @@
+{
+  "name": "urbai-archicad",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/ui.mjs",
+    "test": "npm run build && node --test tests/panel.test.mjs",
+    "preview": "npm run build && node scripts/preview.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10",
+    "playwright-core": "1.58.2",
+    "typescript": "5.9.2"
+  },
+  "dependencies": {
+    "clipper-lib": "6.4.2"
+  }
+}

@@ -1,0 +1,18 @@
+﻿'STR#' 32000 "Información" {
+    "Urbai"
+    "Consulta de normativa chilena"
+}
+'STR#' 32500 "Menú" {
+    "Urbai"
+    "Consultar normativa^ES^EE^EI^ED^EW^E3^EL"
+}
+'STR#' 32501 "Análisis" {
+    "Urbai"
+    "Análisis normativo^ES^E3"
+}
+'GDLG' 32500 Palette | topCaption | close | grow 0 0 386 644 "Urbai" {
+    Browser 0 0 386 644
+}
+'DLGH' 32500 DLG_Urbai {
+    1 "Chat de normativa" Browser_0
+}

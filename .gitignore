@@ -1,0 +1,16 @@
+.deps/
+node_modules/
+build*/
+dist/
+.cache/
+.DS_Store
+*.user
+__pycache__/
+.env*
+artifacts/
+
+docs/Graphisoft-development-license.txt
+docs/VALIDACION.md
+*.spec
+*.ifc
+*.pln

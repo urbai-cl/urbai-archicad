@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Urbai · Normativa chilena</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <img alt="Urbai" src="data:image/png;base64,LOGO_DATA">
+  <div id="account" hidden>
+    <button id="balance" title="Actualizar saldo" aria-label="Actualizar saldo"></button>
+    <button id="logout" title="Cerrar sesión" aria-label="Cerrar sesión"><svg viewBox="0 0 24 24"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></svg></button>
+  </div>
+</header>
+<section id="welcome">
+  <div>
+    <svg class="drawing" viewBox="0 0 320 185" fill="none" aria-hidden="true">
+      <defs><pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".85" fill="#d3cbe5"/></pattern></defs>
+      <rect width="320" height="185" fill="url(#dots)"/>
+      <g stroke="#aba3c4" stroke-width=".75" stroke-dasharray="4 3"><path d="m15 94 170 85m-85 0 203-101M37 161 249 55M12 126l194-97M61 43l238 119M147 6v169M219 6v170M80 41v110"/></g>
+      <g stroke="#5a39b8" stroke-width="1.35" stroke-linejoin="round">
+        <path d="m40 120 107-53 130 65-105 52z" fill="#f2eefe"/>
+        <path d="M80 123V62l67-34 72 36v61l-67 34z" fill="white"/>
+        <path d="m80 62 72 36 67-34m-67 34v61" fill="#f3efff"/>
+        <path d="m152 98 67-34v61l-67 34z" fill="#d8ceff"/>
+        <path d="m80 82 72 36 67-34M80 102l72 36 67-34M98 71v61m18-52v61m18-52v61m35-61v61m17-69v61m17-70v61"/>
+        <path d="M147 28v20l-47 24m47-24 52 26"/>
+        <path d="M186 142V94l36-18 38 19v48l-36 18z" fill="white"/>
+        <path d="m186 94 38 19 36-18v48l-36 18v-48" fill="#ece6ff"/>
+        <path d="m186 118 38 19 36-18m-56-16v48m38-47v48"/>
+        <path d="m80 62 67-34 72 36-67 34z" fill="#8055ff" fill-opacity=".12"/>
+      </g>
+    </svg>
+    <p class="eyebrow">NORMATIVA CHILENA</p>
+    <h1>Consulta la norma<br>mientras diseñas.</h1>
+    <p>Pregunta por la OGUC, la LGUC o el plan regulador de tu comuna y revisa las citas dentro de Archicad.</p>
+    <button class="primary" id="login">Conectar con Urbai <svg viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
+    <button id="cancel" hidden>Cancelar acceso</button>
+    <small id="help">Autoriza tu cuenta en el navegador.</small>
+  </div>
+</section>
+<div id="modes" hidden>
+  <button id="chatTab">Chat</button>
+  <button id="analysisTab">Análisis normativo</button>
+</div>
+<section id="analysis" hidden aria-label="Análisis normativo">
+  <div class="modelHead"><h2>Análisis normativo</h2><button id="reread">↻ Actualizar</button></div>
+  <p id="highlights"></p>
+  <p id="coverage"></p>
+  <details id="measures"><summary>Medidas del proyecto abierto</summary><div id="quantities"></div></details>
+  <fieldset id="settings">
+    <legend>Ubicación del proyecto</legend>
+    <p id="demoNotice" hidden></p>
+    <p id="origin"></p>
+    <label>Ubicar el predio
+      <select id="locate">
+        <option value="project">Datos del proyecto</option>
+        <option value="address">Ingresar dirección</option>
+        <option value="role">Ingresar rol SII</option>
+      </select>
+    </label>
+    <input id="address" type="text" placeholder="Calle, número y comuna" aria-label="Dirección" maxlength="500">
+    <div id="roleInputs" hidden>
+      <input id="roleCommune" type="text" placeholder="Comuna, por ejemplo Santiago" aria-label="Comuna del predio" maxlength="100">
+      <input id="role" type="text" placeholder="Rol, por ejemplo 1234-2" aria-label="Rol SII" maxlength="15">
+    </div>
+    <p id="hint"></p>
+    <details id="extra">
+      <summary>Confirmar medidas adicionales</summary>
+      <p>Completa solo valores comprobados. El piso de origen, las cotas y las superficies de losas se muestran como referencia.</p>
+      <div id="manual"></div>
+    </details>
+    <p>Urbai recibe la ubicación y las medidas resumidas para identificar el predio y su normativa. Se mide el IFC del proyecto abierto en tu equipo.</p>
+    <button id="prepare" class="primary">Determinar zona y normativa</button>
+    <div id="choices"></div>
+  </fieldset>
+  <button id="authorize" hidden>Autorizar análisis en Urbai</button>
+  <div id="confirmation" hidden>
+    <div id="place"></div>
+    <div id="writeProject" hidden>
+      <p id="writeHint"></p>
+      <button id="saveAddress">Guardar dirección en Archicad</button>
+    </div>
+    <fieldset id="inputs">
+      <label>Destino del proyecto<select id="use"><option value="">Sin determinar</option></select></label>
+      <label>Superficie del terreno (m²)<input id="area" type="text" inputmode="decimal" placeholder="Opcional" maxlength="16"></label>
+    </fieldset>
+    <p id="requiredData" role="status" hidden></p>
+    <div id="reviewNumbers"></div>
+    <label id="confirmSource" hidden><input type="checkbox" id="acceptSource"> <span id="sourceNote"></span></label>
+    <label id="confirmArea" hidden><input type="checkbox" id="acceptArea"> Revisé la superficie de terreno y quiero utilizarla en el análisis.</label>
+    <label id="partial" hidden><input type="checkbox" id="acceptPartial"> Entiendo que faltan datos y quiero realizar una revisión parcial.</label>
+    <p id="estimate"></p>
+    <button id="evaluate" class="primary">Iniciar análisis</button>
+  </div>
+  <p id="progress" role="status"></p>
+  <div id="steps"></div>
+  <button id="resume" hidden>Recuperar análisis</button>
+  <div id="results"></div>
+  <details id="recap" hidden><summary>Resumen del análisis</summary><div id="summary"></div></details>
+  <button id="repeat" hidden>Volver a analizar</button>
+</section>
+<main hidden>
+  <nav aria-label="Fuente normativa">
+    <div id="tabs">
+      <button data-source="OGUC">OGUC</button>
+      <button data-source="LGUC">LGUC</button>
+      <button data-source="PRC">PRC</button>
+    </div>
+    <button id="new" title="Nueva conversación" aria-label="Nueva conversación"><svg viewBox="0 0 24 24"><path d="M11 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 15l1-4 9-9 3 3-9 9z"/></svg></button>
+  </nav>
+  <select id="commune" aria-label="Comuna" hidden></select>
+  <section id="log" aria-label="Conversación" aria-live="polite"></section>
+
+  <section id="model" aria-label="Datos del modelo" hidden>
+    <div id="tools">
+      <button id="selection" title="Leer los elementos seleccionados en Archicad"><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m2-11 11 4-5 2-2 5z"/></svg>Selección</button>
+      <button id="project" title="Leer cantidades y medidas del proyecto"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l9-4v18m0-11h5v11M9 10v1m0 4v1"/></svg>Proyecto</button>
+    </div>
+    <div id="details" hidden>
+      <div class="modelHead"><strong>Se enviará con tu pregunta</strong>
+        <button id="detach" aria-label="Quitar datos del modelo" title="Quitar datos">×</button></div>
+      <select id="category" aria-label="Elementos a incluir"></select>
+      <div id="metrics" tabindex="0" aria-live="polite"></div>
+    </div>
+  </section>
+  <form>
+    <textarea maxlength="1000" rows="2" aria-label="Pregunta"></textarea>
+    <footer><span id="counter"></span><button id="send" class="primary" aria-label="Enviar pregunta"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></footer>
+  </form>
+  <small>Comprueba las citas antes de aplicar la norma.</small>
+</main>
+  <div id="empty" hidden>Agotaste tus consultas. Puedes seguir revisando las citas.<button id="billing">Gestionar mi plan ↗</button></div>
+<aside id="status" hidden role="status"></aside>
+<script>/*JS*/</script>
+</body></html>
