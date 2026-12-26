@@ -62,6 +62,13 @@ public:
             auto error=StartGeometry();
             return new JS::Value(GS::UniString(error.c_str(),CC_UTF8));
         }));
+        bridge->AddItem(new JS::Function("Locate", [](GS::Ref<JS::Base> input) -> GS::Ref<JS::Base> {
+            auto value=GS::DynamicCast<JS::Value>(input);
+            if(value && value->GetType()==JS::Value::STRING)try{
+                return new JS::Value(GS::UniString(LocateElements(value->GetString().ToCStr(0,MaxUSize,CC_UTF8).Get())));
+            }catch(...){}
+            return new JS::Value(GS::UniString("error"));
+        }));
         view.RegisterAsynchJSObject(bridge);
         view.DisableNavigation(true);
     }

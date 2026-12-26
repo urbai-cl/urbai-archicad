@@ -6,3 +6,4 @@ void ResetIfcLink();
 std::string ReadModel(bool selection, bool analysis=false);
 std::string StartGeometry();
 bool SaveProjectAddress(const std::string& input);
+const char* LocateElements(const std::string& ids);

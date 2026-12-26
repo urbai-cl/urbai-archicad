@@ -21,3 +21,11 @@ El filtro permite enviar una sola categoría. Para Proyecto y Selección se vuel
 2. Probar Selección sin elementos. Seleccionar una puerta o un muro y comparar con la información de Archicad.
 3. Adjuntar Proyecto y elegir Puertas. Verificar el texto y que no se consume saldo por leer el modelo.
 4. Cambiar la selección tras adjuntarla y revisar el aviso si cambia el resumen. Enviar una sola pregunta con autorización y comprobar la cita y el saldo. No guardar cambios en el IFC.
+
+## Ubicar en Archicad
+
+En un análisis nuevo abre **No cumple** o **Revisar**, despliega el título y la disposición y elige un elemento o todos los vinculados. **Ubicar en Archicad** sustituye la selección y acerca la vista. Desde planta abre el modelo en 3D. No edita la geometría ni consume consultas. Si una referencia falta o es ambigua, intenta ubicar una individual, revisa las capas y los filtros 3D o vuelve a analizar el proyecto actualizado.
+
+Los coeficientes globales no tienen un responsable individual. En altura se muestran los productos que alcanzan la cota superior, como referencia para revisar la medición. El motor conserva hasta 300 instancias por medida. El modelo puede cambiar después del análisis. La selección identifica el objeto, no confirma que su medida siga vigente.
+
+El motor y la paleta deben actualizarse juntos. La API de urbai-app recibe valores numéricos por medida e identifica las instancias observadas por índice. Las referencias IFC, nombres y pisos se resuelven localmente y se descartan al cambiar el proyecto o reiniciar el análisis. Una API anterior admite la revisión agregada con una advertencia antes del cobro.

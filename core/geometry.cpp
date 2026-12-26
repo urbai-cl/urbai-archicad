@@ -119,7 +119,7 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
     try{
         if(!launch(dir,stop))throw Failure{"geometry"};
         std::ifstream file(dir/"output"/"metrics.json");
-        Json raw=Json::parse(file),out=Json::object();
+        Json raw=Json::parse(file),out=Json::object(), refs=Json::object();
         if(raw.at("metrics_version")!=1||raw.value("failed",false))throw Failure{"geometry"};
         for(auto k:{"storeys_above_ground","height_above_ground","built_area_total","built_area_above_ground",
                     "footprint_area","site_area","min_door_width","max_riser_height","min_tread_length","min_space_clear_height",
@@ -131,6 +131,24 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
             if(m.is_number())out[k]=m;
             else if(m.is_object()&&m["value"].is_number())out[k]={{"value",m["value"]},{"unit",m["unit"]},
                 {"source",m["source"]},{"approximate",m["approximate"]}};
+            if(!out.contains(k)||!out[k].is_object())continue;
+            // Keep identities in local memory. The server classifies the parallel array of numbers.
+            auto append=[&](const Json& ref,const Json& value){
+                if(!ref.is_object()||!ref.contains("guid")||!ref["guid"].is_string()||
+                   !ref.contains("type")||!ref["type"].is_string()||!value.is_number()||
+                   value<0||value>10000000)return;
+                auto id=ref["guid"].get<string>(),type=ref["type"].get<string>();
+                if(id.size()!=22||id[0]<'0'||id[0]>'3'||type.size()>64||type.rfind("Ifc",0)!=0||
+                   id.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")!=string::npos)return;
+                string key="local:"+string(k)+":"+std::to_string(out[k]["values"].size());
+                refs[key]={{"id",id},{"type",type}};
+                for(auto field:{"storey","name"})if(ref.contains(field)&&ref[field].is_string()&&ref[field].get_ref<const string&>().size()<=120)
+                    refs[key][field]=ref[field];
+                out[k]["values"].push_back(value);
+            };
+            if(m["instances"].is_array()){
+                for(auto& instance:m["instances"])if(instance.is_object()&&instance.contains("value"))append(instance,instance["value"]);
+            }else if(m["element"].is_object())append(m["element"],m["value"]);
         }
         if(out.contains("height_above_ground") && raw["ground_reference_m"].is_number())
             out["ground_reference_m"]=raw["ground_reference_m"];
@@ -142,7 +160,7 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
                     out["space_uses"][k]={{"area",use["area"]},{"count",use["count"]}};
             }
         }
-        if(!out.empty())return Json{{"geometry",out}}.dump();
+        if(!out.empty())return Json{{"geometry",out},{"references",refs}}.dump();
     }catch(...){}
     return R"({"error":"geometry"})";
 }

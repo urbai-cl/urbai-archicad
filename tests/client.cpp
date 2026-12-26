@@ -180,7 +180,11 @@ int main(){
         check(model.at("site_area").at("value")==132.513 && model.at("footprint_area").at("value")==2238.683);
         check(model.at("height_above_ground").at("value")==11.64 && model.at("storeys_below_ground")==0);
         check(model.at("built_area_above_ground").at("value")==6758.27 && model.at("storeys_above_ground").at("value")==4);
-        check(data.find("guid")==string::npos && data.find("instances")==string::npos);
+        check(model.dump().find("guid")==string::npos && model.dump().find("instances")==string::npos);
+        auto refs=Json::parse(data).at("references");
+        check(model.at("min_door_width").at("values").size()==98);
+        check(refs.at("local:min_door_width:0").at("type")=="IfcDoor");
+        check(model.dump().find(refs.at("local:min_door_width:0").at("id").get<string>())==string::npos);
         if(auto target=std::getenv("TEST_OUTPUT_METRICS"))std::ofstream(target)<<model.dump();
     }
     shutdown();

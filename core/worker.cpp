@@ -20,7 +20,7 @@ bool startGeometry(const std::filesystem::path& folder) {
 }
 bool start(const char* request) {
     std::lock_guard guard(mutex);
-    if (job.valid() || !request || std::char_traits<char>::length(request)>16384) return false;
+    if (job.valid() || !request || std::char_traits<char>::length(request)>128*1024) return false;
     stop = false;
     try {
         if (!client) client=std::make_unique<Client>(systemServices(stop));

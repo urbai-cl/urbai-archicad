@@ -1,7 +1,9 @@
 import {inspect,STEPS,OGUC_DESTINATIONS,type Point,type Draft,type Place,type Choices,type Result} from './analysis'
-declare global {interface Window {renderUrbaiReport(node:HTMLElement,data:unknown):void}}
+import {localReport,selectionMessage,type References} from './selection'
+declare global {interface Window {renderUrbaiReport(node:HTMLElement,data:unknown,focus?:(ids:string[])=>Promise<string>):void}}
 import {describe,label,summary,type Snapshot,type Scope} from './model'
 type Bridge = {
+  Locate?(ids:string):Promise<string>
   Geometry?(method:string):Promise<string>
   SaveAddress?(address:string):Promise<boolean>
   AnalysisRequested?():Promise<boolean>
@@ -387,7 +389,9 @@ function streetToSave(){
   const street=draft.address.split(',')[0].trim()
   return /\d/.test(street)?street:draft.parcel_address?.trim()||''
 }
+let references:References={}
 function discard(){
+  references={}
   selectedPoint=undefined
   draft=undefined
   field('acceptSource').checked=false
@@ -568,27 +572,45 @@ function prepare(){return task('prepare',async generation=>{
   const location=locationInput()
   if(!location)throw Error('location')
   const source=info.native?'archicad':info.demo?'project_ifc':'export'
+  let nextRefs:References={}
   let geometry:unknown=info.native
   if(!info.native){
     if(!Urbai.Geometry)throw Error('export')
     progress.textContent='Midiendo el IFC del proyecto abierto…'
     const error=await Urbai.Geometry(source)
     if(error)throw Error(error)
-    geometry=(await pollReply() as Reply&{geometry?:unknown}).geometry
+    const snapshot=await pollReply() as Reply&{geometry?:unknown;references?:References}
+    geometry=snapshot.geometry
+    nextRefs=snapshot.references??{}
     if(!geometry)throw Error('geometry')
   }
   if(generation!==epoch||!await unchanged(generation))return
   progress.textContent='Buscando comuna, predio y cobertura del PRC…'
   const payload={action:'prepare',location,model,geometry,geometry_source:source}
-  let data:Draft|Choices
-  try{data=await api<Draft|Choices>(payload)}
+  let legacyService=false
+  async function prepareDraft(){
+    try{return await api<Draft|Choices>(payload)}
+    catch(e){
+      if((e as Error).message!=='input'||!Object.keys(nextRefs).length)throw e
+      if(generation!==epoch||!await unchanged(generation))return
+      // Pre-selection API: keep the aggregate and ground reference. Never retry a paid action.
+      for(const measure of Object.values(geometry as Record<string,unknown>)){
+        if(measure && typeof measure==='object' && 'values' in measure)delete measure.values
+      }
+      nextRefs={}
+      legacyService=true
+      return api<Draft|Choices>(payload)
+    }
+  }
+  let data:Draft|Choices|undefined
+  try{data=await prepareDraft()}
   catch(e){
-    // Older servers reject unknown fields before creating a draft. Never retry a paid step.
     if((e as Error).message!=='input'||!geometry||typeof geometry!=='object'||!('ground_reference_m' in geometry))throw e
     if(generation!==epoch||!await unchanged(generation))return
     const {ground_reference_m,...legacy}=geometry
     data=await api<Draft|Choices>({...payload,geometry:legacy})
   }
+  if(!data)return
   if(generation!==epoch)return
   progress.textContent=''
   if('choices' in data){
@@ -602,6 +624,7 @@ function prepare(){return task('prepare',async generation=>{
   }
   const old=draft
   count(data)
+  references=nextRefs
   draft=data
   field('acceptSource').checked=false
   field('acceptPartial').checked=false
@@ -613,7 +636,7 @@ function prepare(){return task('prepare',async generation=>{
     partial:'Ficha SII no disponible. Se conserva el rol del mapa.',
     mismatch:'La ficha no coincide con el rol del mapa. No se usó su superficie.',incomplete:'Identificador predial incompleto.'
   }
-  $('#place').textContent=[locate.value==='role'?'Ubicación según rol SII':'Google Maps · '+data.address,data.commune+' · '+data.latitude+', '+data.longitude,
+  $('#place').textContent=[legacyService?'El servidor aún no admite ubicar elementos. Este análisis solo incluirá medidas generales.':'',locate.value==='role'?'Ubicación según rol SII':'Google Maps · '+data.address,data.commune+' · '+data.latitude+', '+data.longitude,
     scope.prc_available?'OGUC + PRC · Zona '+scope.zone:scope.outside_prc?'OGUC · Fuera de la cobertura del PRC':'OGUC · Sin PRC publicado en Urbai',
     data.rol?['Rol SII '+data.rol,data.parcel_address].filter(Boolean).join(' · '):'',
     issues[data.parcel_status||''],data.rol&&data.parcel_status==='found'&&data.site_area_source!=='sii'?'El SII no informa superficie de terreno.':''].filter(Boolean).join('\n')
@@ -709,7 +732,11 @@ function showResult(data:Result){
     analysis.classList.add('complete')
     $('#steps').classList.add('done')
     progress.textContent=draft!.commune+' · '+(draft!.scope.zone?'OGUC + PRC · '+draft!.scope.zone:'OGUC')
-    window.renderUrbaiReport(report,data.report)
+    const generation=epoch,snapshot=references
+    window.renderUrbaiReport(report,localReport(data.report,snapshot),Urbai.Locate?async ids=>{
+      if(generation!==epoch||snapshot!==references||!finished)return 'El proyecto cambió. Actualiza el análisis.'
+      return selectionMessage(await Urbai.Locate!(ids.join('\n')),ids.length)
+    }:undefined)
     $('#summary').textContent=(data.summary||'').replace(/\{\{(S\d+)\}\}/g,'[$1]')
     $('#recap').hidden=!data.summary
     analysis.scrollTop=0

@@ -184,9 +184,14 @@ async function reviewPanel(t){
     window.levels=4
     window.exports=[]
     window.Urbai={
+      Locate:async ids=>{window.located=ids;return window.locateError||'ok'},
       Geometry:async mode=>{
         window.exports.push(mode)
         response={geometry:{storeys_below_ground:0,...(window.withGround?{ground_reference_m:0}:{})}}
+        if(window.testRefs){
+          response.references=window.testRefs
+          response.geometry.min_door_width={value:0.55,unit:'m',source:'declared',approximate:false,values:[0.55,0.62]}
+        }
         return window.exportError||''
       },
       SaveAddress:async data=>{
@@ -221,6 +226,11 @@ async function reviewPanel(t){
           if(action==='step')response.step=++step
           if(action==='step'&&step===6)response=result||{status:'completed',progress:[],step,consultas_restantes:12,
             report:{inputs:{inventory:{titles:{},subjects:{},source:'Prueba',version:'1'}},results:[{status:'needs_review',title:'1',parameter:'Prueba',missing:[],citation_ids:[],source:'Prueba',rule_id:'ej'}],counts:{needs_review:1}}}
+          if(window.testRefs&&response.report){
+            const row=response.report.results[0]
+            row.instances=Object.keys(window.testRefs).map(global_id=>({global_id,status:'needs_review',detected:'0,55 m'}))
+            response.report.results.push({...row,rule_id:'other',status:'fails',instances:[]})
+          }
           if(window.fail){response={error:window.fail};window.fail=''}
         }
         return true
@@ -491,4 +501,49 @@ test('Demo sin ruta y contornos incompletos permite ubicar por rol sin inventar 
   await p.check('#acceptPartial')
   assert.ok(await p.isDisabled('#evaluate'))
   assert.match(await p.textContent('#requiredData'),/Sin cobro/)
+})
+
+test('Ubicar selecciona el conjunto o un elemento local y no reenvía el IFC ni cobra',async t=>{
+  if(process.env.ARCHICAD_TEST_RESULT)return t.skip('Usa el informe de prueba')
+  const p=await reviewPanel(t)
+  const a='3KesiG$M30IO90l2pyzOkv',b='2r77nOqTxFIOvQCYCgl0_C'
+  await p.evaluate(([a,b])=>window.testRefs={
+    'local:min_door_width:0':{id:a,type:'IfcDoor',name:'privado'},
+    'local:min_door_width:1':{id:b,type:'IfcDoor',storey:'Nivel 2'}
+  },[a,b])
+  await p.fill('#address','Calle Prueba 123, Santiago')
+  await p.click('#prepare')
+  await p.click('#evaluate')
+  await p.locator('#results details summary').first().click()
+  const rows=p.locator('#results li details')
+  await rows.first().locator('summary').click()
+  const button=p.getByRole('button',{name:'Ubicar en Archicad'})
+  await button.click()
+  assert.equal(await p.evaluate(()=>window.located),a+'\n'+b)
+  await p.getByLabel('Elementos observados').selectOption(b)
+  await p.evaluate(()=>window.locateError='ambiguous')
+  await button.click()
+  assert.equal(await p.evaluate(()=>window.located),b)
+  await p.getByText(/varias copias/).waitFor()
+  assert.equal(await rows.last().locator('button').count(),0)
+  const actions=await p.evaluate(()=>window.actions)
+  assert.doesNotMatch(JSON.stringify(actions),/privado|3KesiG|2r77n/)
+  assert.equal(actions.length,9)
+})
+
+test('El servidor sin índices conserva la cota y avisa antes de cobrar',async t=>{
+  const p=await reviewPanel(t)
+  await p.fill('#address','Calle Prueba 123, Santiago')
+  await p.evaluate(()=>{
+    window.fail='input'
+    window.withGround=true
+    window.testRefs={'local:min_door_width:0':{id:'3KesiG$M30IO90l2pyzOkv',type:'IfcDoor'}}
+  })
+  await p.click('#prepare')
+  await p.waitForSelector('#evaluate:enabled')
+  assert.match(await p.textContent('#place'),/no admite ubicar/)
+  const batch=await p.evaluate(()=>actions.slice(1).map(a=>a.payload))
+  assert.deepEqual(batch.map(a=>a.action),['prepare','prepare'])
+  assert.equal(batch[1].geometry.ground_reference_m,0)
+  assert.equal(batch[1].geometry.min_door_width.values,undefined)
 })

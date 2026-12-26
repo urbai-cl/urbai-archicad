@@ -177,6 +177,10 @@ def compute_metrics(model, products, psets, footprints):
     height = measure(top - ground if top is not None else None, "m", "geometry",
                      note=f"Desde la cota {ground:.2f} m del piso más bajo sobre terreno hasta el punto más alto del edificio.")
 
+    # Locate only the products defining the maximum, never every building element.
+    if height:
+        height["instances"] = each([(top - ground, p) for p in building if abs(footprints.z[p.id()][1] - top) < 1e-6])
+
     over_ground = [footprints.plan[p.id()] for p in building
                    if footprints.plan.get(p.id()) is not None and footprints.z[p.id()][1] > ground + 0.01]
     footprint_shape = shapely.union_all(over_ground) if over_ground else None
@@ -621,6 +625,15 @@ def process(source, output):
         # Metrics feed the compliance analysis only; the viewer must still be delivered.
         diagnostics.append({"code": "METRICS_FAILED", "error_type": type(error).__name__})
         metrics = {"metrics_version": METRICS_VERSION, "failed": True}
+    # Never attach an ambiguous or malformed GlobalId to a finding.
+    persistent = {e["guid"] for e in elements if e["persistent_reference"]}
+    for metric in metrics.values():
+        if not isinstance(metric, dict):
+            continue
+        if "instances" in metric:
+            metric["instances"] = [i for i in metric["instances"] if i["guid"] in persistent]
+        if "element" in metric and metric["element"]["guid"] not in persistent:
+            del metric["element"]
     write_json(output / "metrics.json", metrics)
     completed = time.perf_counter()
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource else 0

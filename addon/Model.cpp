@@ -458,3 +458,49 @@ bool SaveProjectAddress(const std::string& input) {
     return result==NoError && ACAPI_ProjectSetting_GetProjectNotes(&read)==NoError &&
            street==read.street && city==read.city;
 }
+
+// Find both native export IDs and original external IDs. Never guess among copies.
+const char* LocateElements(const std::string& ids) {
+    if(ids.empty() || ids.size()>23*1200 || (ids.size()+1)%23!=0)return "invalid";
+    API_DatabaseInfo db{};
+    if(ACAPI_Database_GetCurrentDatabase(&db)!=NoError ||
+       (db.typeID!=APIWind_FloorPlanID && db.typeID!=APIWind_3DModelID))return "view";
+    auto accessor=IFCAPI::GetObjectAccessor();
+    GS::Array<API_Guid> targets;
+    GS::Array<API_Neig> selection;
+    for(size_t pos=0;pos<ids.size();pos+=23){
+        auto id=ids.substr(pos,22);
+        if((pos && ids[pos-1]!='\n') || id[0]<'0'||id[0]>'3'||
+            id.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")!=std::string::npos)return "invalid";
+        auto matches=accessor.FindElementsByGlobalId(GS::UniString(id.c_str()));
+        if(matches.IsErr() || matches->empty())return "missing";
+        if(matches->size()!=1)return "ambiguous";
+        auto guid=accessor.GetAPIElementID(*matches->begin());
+        if(guid.IsErr())return "missing";
+        API_Elem_Head head{};
+        head.guid=*guid;
+        API_Neig item(*guid);
+        if(ACAPI_Element_GetHeader(&head)!=NoError ||
+           ACAPI_Element_ElemTypeToNeigID(head.type,item.neigID)!=NoError)return "missing";
+        targets.Push(*guid);
+        selection.Push(item);
+    }
+    if(db.typeID==APIWind_FloorPlanID && ACAPI_View_ShowAllIn3D()!=NoError)return "view";
+    auto read=[](GS::Array<API_Neig>& items){
+        API_SelectionInfo info{};
+        auto code=ACAPI_Selection_Get(&info,&items,false);
+        if(info.marquee.coords)BMKillHandle(reinterpret_cast<GSHandle*>(&info.marquee.coords));
+        return code==APIERR_NOSEL || (code==NoError && (info.typeID==API_SelEmpty || info.typeID==API_SelElems));
+    };
+    GS::Array<API_Neig> previous,actual;
+    if(!read(previous) || ACAPI_Selection_DeselectAll()!=NoError)return "selection";
+    if(ACAPI_Selection_Select(selection,true)!=NoError || !read(actual) ||
+       !std::all_of(targets.begin(),targets.end(),[&](const auto& guid){
+           return std::any_of(actual.begin(),actual.end(),[&](const auto& item){return item.guid==guid;});
+       })){
+        ACAPI_Selection_DeselectAll();
+        if(!previous.IsEmpty())ACAPI_Selection_Select(previous,true);
+        return "selection";
+    }
+    return ACAPI_View_ZoomToElements(&targets)==NoError?"ok":"zoom";
+}
