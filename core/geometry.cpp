@@ -132,6 +132,7 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
             else if(m.is_object()&&m["value"].is_number())out[k]={{"value",m["value"]},{"unit",m["unit"]},
                 {"source",m["source"]},{"approximate",m["approximate"]}};
             if(!out.contains(k)||!out[k].is_object())continue;
+            if(m.value("partial",false))out[k]["partial"]=true;
             // Keep identities in local memory. The server classifies the parallel array of numbers.
             auto append=[&](const Json& ref,const Json& value){
                 if(!ref.is_object()||!ref.contains("guid")||!ref["guid"].is_string()||
@@ -144,6 +145,12 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
                 refs[key]={{"id",id},{"type",type}};
                 for(auto field:{"storey","name"})if(ref.contains(field)&&ref[field].is_string()&&ref[field].get_ref<const string&>().size()<=120)
                     refs[key][field]=ref[field];
+                if(ref.contains("source") && (ref["source"]=="geometry" || ref["source"]=="declared")){
+                    Json detail={{"source",ref["source"]}};
+                    for(auto field:{"geometry_value","declared_value"})
+                        if(ref.contains(field) && ref[field].is_number())detail[field]=ref[field];
+                    out[k]["details"].push_back(detail);
+                }
                 out[k]["values"].push_back(value);
             };
             if(m["instances"].is_array()){
@@ -160,7 +167,18 @@ string processGeometry(const fs::path& dir,std::atomic_bool& stop){
                     out["space_uses"][k]={{"area",use["area"]},{"count",use["count"]}};
             }
         }
-        if(!out.empty())return Json{{"geometry",out},{"references",refs}}.dump();
+        if(raw["accessibility"].is_object()){
+            for(auto key:{"declared_accessible","named"})
+                if(raw["accessibility"][key].is_number_unsigned())
+                    out["accessibility"][key]=raw["accessibility"][key];
+        }
+        // Text evidence stays in the local snapshot, separate from the numeric API payload.
+        Json evidence=Json::object();
+        if(raw["evidence"].is_object()){
+            for(const auto& [key,text]:raw["evidence"].items())
+                if(text.is_string() && text.get_ref<const string&>().size()<=4096)evidence[key]=text;
+        }
+        if(!out.empty())return Json{{"geometry",out},{"references",refs},{"evidence",evidence}}.dump();
     }catch(...){}
     return R"({"error":"geometry"})";
 }

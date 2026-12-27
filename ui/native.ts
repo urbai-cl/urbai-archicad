@@ -19,7 +19,7 @@ function unionArea(slabs:Slab[]){
   const result:{X:number;Y:number}[][]=[]
   const fill=C.PolyFillType.pftNonZero
   if(!clipper.Execute(C.ClipType.ctUnion,result,fill,fill))throw Error('outline')
-  const area=Math.round(result.reduce((sum,p)=>sum+C.Clipper.Area(p),0)/1000)/1000
+  const area=result.reduce((sum,p)=>sum+C.Clipper.Area(p),0)/1e6
   if(!(area>0&&area<1e7))throw Error('outline')
   return area
 }
@@ -33,7 +33,7 @@ export function nativeMeasures(data:Reading):Measures{
   const measure=(value:number,unit:string)=>({value,unit,source:'geometry' as const,approximate:true as const})
   result.storeys_below_ground=zs.length-above.length
   const top=data.stats?.topMm
-  if(top&&top/1000>ground)result.height_above_ground=measure(Math.round(top-ground*1000)/1000,'m')
+  if(top&&top/1000>ground)result.height_above_ground=measure(top/1000-ground,'m')
   const slabs=data.outlines
   if(!slabs?.length||slabs.length!==data.groups.slab?.count)return result
   try{
@@ -46,7 +46,7 @@ export function nativeMeasures(data:Reading):Measures{
     const areas=[...floors].map(([floor,items])=>({z:levels[floor],area:unionArea(items)}))
     const over=areas.filter(a=>a.z>=ground)
     if(!over.length)return result
-    const total=(items:typeof areas)=>Math.round(items.reduce((s,a)=>s+a.area,0)*1000)/1000
+    const total=(items:typeof areas)=>items.reduce((s,a)=>s+a.area,0)
     // Same 1 cm ground tolerance as the IFC processor. A slab on the ground
     // remains part of the floor area but does not project above the terrain.
     const projecting=slabs.filter(s=>s.top!=null&&s.top>ground+.01)

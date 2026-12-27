@@ -390,8 +390,10 @@ function streetToSave(){
   return /\d/.test(street)?street:draft.parcel_address?.trim()||''
 }
 let references:References={}
+let evidence:Record<string,string>={}
 function discard(){
   references={}
+  evidence={}
   selectedPoint=undefined
   draft=undefined
   field('acceptSource').checked=false
@@ -484,6 +486,7 @@ const feedback:Record<string,string>={
   commune:'Comuna no encontrada. Escribe su nombre completo.',
   sii:'El SII no está disponible. Reintenta o ingresa la dirección.',
   write:'No se pudo completar la dirección. Revisa los permisos y los datos de Información del proyecto. Puedes continuar sin guardarla.',
+  metricsApi:'El servicio aún no admite medidas por elemento. Actualiza el servicio de Urbai antes de analizar. Sin cobro.',
   geometry:'No se pudo procesar el IFC. Revisa el archivo y el procesador local.',
   permission:'Autoriza «Normativa y saldo» y «Resolver ubicación y ejecutar análisis» para continuar.',
   deploy:'Esta versión del servidor todavía no ofrece análisis desde Archicad.',
@@ -573,15 +576,17 @@ function prepare(){return task('prepare',async generation=>{
   if(!location)throw Error('location')
   const source=info.native?'archicad':info.demo?'project_ifc':'export'
   let nextRefs:References={}
+  let nextEvidence:Record<string,string>={}
   let geometry:unknown=info.native
   if(!info.native){
     if(!Urbai.Geometry)throw Error('export')
     progress.textContent='Midiendo el IFC del proyecto abierto…'
     const error=await Urbai.Geometry(source)
     if(error)throw Error(error)
-    const snapshot=await pollReply() as Reply&{geometry?:unknown;references?:References}
+    const snapshot=await pollReply() as Reply&{geometry?:unknown;references?:References;evidence?:Record<string,string>}
     geometry=snapshot.geometry
     nextRefs=snapshot.references??{}
+    nextEvidence=snapshot.evidence??{}
     if(!geometry)throw Error('geometry')
   }
   if(generation!==epoch||!await unchanged(generation))return
@@ -593,6 +598,8 @@ function prepare(){return task('prepare',async generation=>{
     catch(e){
       if((e as Error).message!=='input'||!Object.keys(nextRefs).length)throw e
       if(generation!==epoch||!await unchanged(generation))return
+      // An older API cannot classify partial coverage or conflicting measurements safely.
+      if(Object.values(geometry as Record<string,unknown>).some(m=>m && typeof m==='object' && ('details' in m || 'partial' in m)))throw Error('metricsApi')
       // Pre-selection API: keep the aggregate and ground reference. Never retry a paid action.
       for(const measure of Object.values(geometry as Record<string,unknown>)){
         if(measure && typeof measure==='object' && 'values' in measure)delete measure.values
@@ -625,6 +632,7 @@ function prepare(){return task('prepare',async generation=>{
   const old=draft
   count(data)
   references=nextRefs
+  evidence=nextEvidence
   draft=data
   field('acceptSource').checked=false
   field('acceptPartial').checked=false
@@ -673,15 +681,15 @@ function reviewNumbers(){
   const rows:string[]=[]
   if(draft.local)rows.push(info?.native?'Archicad · estimaciones del proyecto abierto':info?.demo?'Modo demo · IFC de origen':'Medición local · IFC del proyecto abierto')
   const origin=area===draft.site_area?draft.site_area_source:null
-  if(area>0)rows.push('Terreno · '+format(area)+' m² · '+(origin==='ifc'?'IfcSite (referencia)':origin==='sii'?'SII':'manual'))
+  if(area>0)rows.push('Terreno · '+format(area,2)+' m² · '+(origin==='ifc'?'IfcSite (referencia)':origin==='sii'?'SII':'manual'))
   for(const [key,title] of Object.entries(extra)){
     if(!(key in preview))continue
     const val=preview[key]
-    rows.push(title+' · '+(val!=null?format(val):'Sin dato')+(draft.local?.added.includes(key)?(info?.native?' · estimado':' · IFC'):''))
+    rows.push(title+' · '+(val!=null?format(val,key.includes('area')?2:3):'Sin dato')+(draft.local?.added.includes(key)?(info?.native?' · estimado':' · IFC'):''))
   }
   const built=preview.built_area_above_ground,foot=preview.footprint_area
-  if(area>0&&built)rows.push('Constructibilidad · '+format(built/area,2))
-  if(area>0&&foot)rows.push('Ocupación de suelo · '+format(foot/area,2))
+  if(area>0&&built)rows.push('Constructibilidad · '+format(built/area,3))
+  if(area>0&&foot)rows.push('Ocupación de suelo · '+format(foot/area,3))
   if(!(area>0&&built&&foot))rows.push('Faltan datos para calcular uno o ambos coeficientes.')
   const suspicious=area>0&&!!foot&&foot>area
   if(suspicious)rows.push('La huella supera el terreno. Revisa el área del predio antes de gastar saldo.')
@@ -733,7 +741,7 @@ function showResult(data:Result){
     $('#steps').classList.add('done')
     progress.textContent=draft!.commune+' · '+(draft!.scope.zone?'OGUC + PRC · '+draft!.scope.zone:'OGUC')
     const generation=epoch,snapshot=references
-    window.renderUrbaiReport(report,localReport(data.report,snapshot),Urbai.Locate?async ids=>{
+    window.renderUrbaiReport(report,localReport(data.report,snapshot,evidence),Urbai.Locate?async ids=>{
       if(generation!==epoch||snapshot!==references||!finished)return 'El proyecto cambió. Actualiza el análisis.'
       return selectionMessage(await Urbai.Locate!(ids.join('\n')),ids.length)
     }:undefined)

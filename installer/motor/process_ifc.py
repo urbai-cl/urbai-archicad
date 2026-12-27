@@ -61,7 +61,7 @@ def write_json(path, data):
 def measure(value, unit, source, approximate=False, note=None, element=None, instances=None):
     if value is None:
         return None
-    result = {"value": round(float(value), 3), "unit": unit, "source": source, "approximate": approximate}
+    result = {"value": float(value), "unit": unit, "source": source, "approximate": approximate}
     if note:
         result["note"] = note
     if element:
@@ -78,7 +78,7 @@ MAX_INSTANCES = 300
 def each(rows, worst=min):
     """Every element behind a measure with its own value, worst first, so the app can compare each one with the limit."""
     rows = sorted(rows, key=lambda r: r[0], reverse=worst is max)[:MAX_INSTANCES]
-    return [{**ref(p["p"] if isinstance(p, dict) else p), "value": round(float(v), 3)} for v, p in rows]
+    return [{**ref(p["p"] if isinstance(p, dict) else p), "value": float(v)} for v, p in rows]
 
 
 def number(value):
@@ -121,11 +121,100 @@ def quantity(psets, names, keys):
     return None
 
 
+def flight_dimensions(world, faces):
+    """Only measure consecutive, horizontal, rectangular steps on a straight run."""
+    triangles = world[faces]
+    normals = np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0])
+    flat = triangles[(np.ptp(triangles[:, :, 2], axis=1) < 1e-7) & (normals[:, 2] > 1e-9)]
+    # Bin coplanar facets only. Use original coordinates for dimensions.
+    levels = np.round(flat[:, 0, 2], 7)
+    unique = np.unique(levels)
+    if not 4 <= len(unique) <= 256:
+        return None
+    surfaces = []
+    for level in unique:
+        group = flat[levels == level]
+        patch = shapely.union_all(shapely.polygons(group[:, :, :2]))
+        if patch.geom_type != "Polygon" or patch.area < 0.01 or patch.area < .995 * patch.minimum_rotated_rectangle.area:
+            return None
+        surfaces.append((float(group[:, :, 2].mean()), patch))
+    # Exclude a terminal landing or bearing only if its dimensions differ.
+    area = np.median([p.area for _, p in surfaces[1:-1]])
+    for end in (-1, 0):
+        if abs(surfaces[end][1].area / area - 1) > .05:
+            surfaces.pop(end)
+    if len(surfaces) < 4 or any(abs(p.area / area - 1) > .05 for _, p in surfaces):
+        return None
+    z, patches = zip(*surfaces)
+    vectors = np.diff([p.centroid.coords[0] for p in patches], axis=0)
+    rises = np.diff(z)
+    if np.ptp(rises) > 1e-6 or np.max(np.linalg.norm(vectors - vectors.mean(axis=0), axis=1)) > 1e-6:
+        return None
+    step = vectors.mean(axis=0)
+    going = np.linalg.norm(step)
+    if going <= 0 or any(not -.001 <= np.ptp(np.asarray(p.exterior.coords) @ (step / going)) - going <= .05 for p in patches):
+        return None
+    return float(max(rises)), float(min(np.linalg.norm(vectors, axis=1)))
+
+
+def stair_metrics(products, psets, footprints, length):
+    """Prefer validated runs. Never count the assembly twice or silently drop a missing run."""
+    grouped = {}
+    for p in products:
+        if p.is_a("IfcStair"):
+            grouped.setdefault(p, [])
+        elif p.is_a("IfcMember") or p.is_a("IfcStairFlight"):
+            parent = ifcopenshell.util.element.get_aggregate(p)
+            attached = parent and parent.is_a("IfcStair")
+            if p.is_a("IfcStairFlight") or (attached and (p.id() in footprints.flights or
+                    re.search(r"flight|tramo", p.Name or "", re.I))):
+                grouped.setdefault(parent if attached else p, []).append(p)
+
+    def declared(obj, key):
+        for name in ("Pset_StairFlightCommon", "Pset_StairCommon"):
+            v = number(psets[obj.id()].get(name, {}).get(key))
+            if v:
+                return v * length
+        attr = number(getattr(obj, key, None))
+        return attr * length if attr else None
+
+    def dimension(index, name, worst):
+        rows = []
+        missing = 0
+        for parent, members in grouped.items():
+            for p in members or [parent]:
+                direct = declared(p, name)
+                fallback = direct or declared(parent, name)
+                geometry = footprints.flights.get(p.id())
+                if not geometry and fallback and not direct:
+                    # An assembly value cannot verify an individual member.
+                    missing += 1
+                if not geometry and not fallback:
+                    missing += 1
+                    continue
+                value = geometry[index] if geometry else fallback
+                row = dict(**ref(p), value=value, source="geometry" if geometry else "declared")
+                if geometry and fallback and abs(value - fallback) > 1e-6:
+                    row["declared_value"] = fallback
+                rows.append(row)
+        if not rows:
+            return None
+        rows.sort(key=lambda r: (r["value"] if worst == min else -r["value"], r["guid"]))
+        first = rows[0]
+        metric = measure(first["value"], "m", first["source"], instances=rows[:MAX_INSTANCES],
+                         element={k: first[k] for k in ("guid", "type", "name", "storey")})
+        if missing or len(rows) > MAX_INSTANCES:
+            metric["partial"] = True
+        return metric
+    return dimension(0, "RiserHeight", max), dimension(1, "TreadLength", min)
+
+
 class Footprints:
     """World-space z range and plan projection per product, gathered while exporting the GLB."""
 
     def __init__(self):
         self.z, self.plan, self.skipped = {}, {}, 0
+        self.flights, self.widths = {}, {}
 
     def add(self, shape, product):
         verts = np.asarray(shape.geometry.verts, dtype=float).reshape(-1, 3)
@@ -134,6 +223,20 @@ class Footprints:
         matrix = np.asarray(ifcopenshell.util.shape.get_shape_matrix(shape), dtype=float)
         world = verts @ matrix[:3, :3].T + matrix[:3, 3]
         self.z[product.id()] = (float(world[:, 2].min()), float(world[:, 2].max()))
+        if product.is_a("IfcDoor"):
+            # Local X is nominal overall width, never proof of clear passage.
+            width, depth, height = np.ptp(verts, axis=0)
+            if width > 0 and depth < width and height > 0:
+                self.widths[product.id()] = float(width)
+        if product.is_a() in ("IfcStairFlight", "IfcStair") or (
+                product.is_a("IfcMember") and (parent := ifcopenshell.util.element.get_aggregate(product))
+                and parent.is_a("IfcStair")):
+            try:
+                dims = flight_dimensions(world, np.asarray(shape.geometry.faces, dtype=int).reshape(-1, 3))
+            except (ValueError, shapely.errors.GEOSException):
+                dims = None  # Unsupported mesh. Keep the projection and declared properties.
+            if dims:
+                self.flights[product.id()] = dims
         if product.is_a() in AREA_TYPES:
             faces = np.asarray(shape.geometry.faces, dtype=int).reshape(-1, 3)
             triangles = shapely.polygons(world[faces][:, :, :2])
@@ -162,7 +265,7 @@ def compute_metrics(model, products, psets, footprints):
             elevation = (storey.Elevation or 0) * length
         above = psets[storey.id()].get("Pset_BuildingStoreyCommon", {}).get("AboveGround")
         storeys.append({"guid": storey.GlobalId, "id": storey.id(), "name": storey.Name,
-                        "elevation_m": round(elevation, 3),
+                        "elevation_m": elevation,
                         "above_ground": above if isinstance(above, bool) else elevation > -0.05})
     storeys.sort(key=lambda s: s["elevation_m"])
     above = [s for s in storeys if s["above_ground"]]
@@ -244,15 +347,25 @@ def compute_metrics(model, products, psets, footprints):
 
     parking = [p for p in by_type("IfcSpace") if getattr(p, "PredefinedType", None) == "PARKING"
                or PARKING.search(" ".join(str(v) for v in (p.Name, getattr(p, "LongName", None), p.ObjectType) if v))]
-    doors = [(d.OverallWidth * length, d) for d in by_type("IfcDoor") if number(getattr(d, "OverallWidth", None))]
-    risers, treads = [], []
-    for stair in by_type("IfcStairFlight", "IfcStair"):
-        common = {**psets[stair.id()].get("Pset_StairCommon", {}), **psets[stair.id()].get("Pset_StairFlightCommon", {})}
-        if number(common.get("RiserHeight")):
-            risers.append((common["RiserHeight"] * length, stair))
-        if number(common.get("TreadLength")):
-            treads.append((common["TreadLength"] * length, stair))
-
+    doors = []
+    for door in by_type("IfcDoor"):
+        declared_width = number(getattr(door, "OverallWidth", None))
+        width = footprints.widths.get(door.id())
+        if declared_width or width:
+            row = dict(**ref(door), value=declared_width * length if declared_width else width,
+                       source="declared" if declared_width else "geometry")
+            if declared_width and width and abs(width - row["value"]) > 1e-6:
+                row["geometry_value"] = width
+            doors.append(row)
+    doors.sort(key=lambda r: (r["value"], r["guid"]))
+    door_width = None
+    if doors:
+        door_width = measure(doors[0]["value"], "m", doors[0]["source"], approximate=True,
+                             instances=doors[:MAX_INSTANCES],
+                             element={k: doors[0][k] for k in ("guid", "type", "name", "storey")})
+        if len(by_type("IfcDoor")) > len(doors[:MAX_INSTANCES]):
+            door_width["partial"] = True
+    rise, going = stair_metrics(products, psets, footprints, length)
     spaces = []
     for space in by_type("IfcSpace"):
         ps, plan = psets[space.id()], footprints.plan.get(space.id())
@@ -269,6 +382,23 @@ def compute_metrics(model, products, psets, footprints):
     # The lowest habitable room is what OGUC 4.1.1 limits; without room uses, every space is a proxy.
     rooms = [s for s in habitable or spaces if s["height"]]
     lowest = min(rooms, key=lambda s: s["height"][0], default=None)
+
+    room_height = None
+    if lowest:
+        readings = []
+        for room in sorted(rooms, key=lambda r: (r["height"][0], r["p"].GlobalId)):
+            value, source = room["height"]
+            row = dict(**ref(room["p"]), value=value, source=source)
+            if source == "declared" and room["z"]:
+                extent = room["z"][1] - room["z"][0]
+                if extent > 0 and abs(extent - value) > 1e-6:
+                    row["geometry_value"] = extent
+            readings.append(row)
+        room_height = measure(lowest["height"][0], "m", lowest["height"][1],
+                              approximate=lowest["height"][1] == "geometry" or not habitable,
+                              element=ref(lowest["p"]), instances=readings[:MAX_INSTANCES])
+        if len(habitable or spaces) > len(readings[:MAX_INSTANCES]):
+            room_height["partial"] = True
 
     windows = []
     for window in by_type("IfcWindow"):
@@ -399,7 +529,7 @@ def compute_metrics(model, products, psets, footprints):
     for space in spaces:
         row = uses.setdefault(space["use"] or "sin_uso", {"count": 0, "area": 0.0})
         row["count"] += 1
-        row["area"] = round(row["area"] + (space["area"] or 0), 2)
+        row["area"] = row["area"] + (space["area"] or 0)
     occupancy = sum(s["occupancy"] or 0 for s in spaces)
     flagged = [common(p).get("HandicapAccessible") for p in by_type("IfcDoor", "IfcStair", "IfcRamp", "IfcSpace")]
     accessible = sum(1 for v in flagged if v is True)
@@ -419,7 +549,7 @@ def compute_metrics(model, products, psets, footprints):
         "structure": (f"Elementos estructurales: {kinds_text}" + (f"; materiales: {materials_text}" if materials_text else "")
                       + f"; {no_material} sin material; {undeclared} muros, losas o elementos sin LoadBearing.") if structural else None,
         "installations": "Instalaciones modeladas: " + join(f"{n} {t[3:]}" for t, n in installations.most_common(4)) + "." if installations else None,
-        "accessibility": f"Puertas: ancho mínimo {fmt(min(doors, key=lambda d: d[0])[0])} m; {accessible} elementos con HandicapAccessible; "
+        "accessibility": f"Puertas: ancho mínimo {fmt(doors[0]['value'])} m; {accessible} elementos con HandicapAccessible; "
                          f"{len(by_type('IfcRamp', 'IfcRampFlight'))} rampas; {len(by_type('IfcTransportElement'))} ascensores." if doors else None,
         "evacuation": f"{len(by_type('IfcStair'))} escaleras; {len(exits)} puertas de escape (FireExit); "
                       f"{f'pasillo más angosto {fmt(min(corridors, key=lambda c: c[0])[0])} m (aprox.)' if corridors else 'sin recintos de circulación medibles'}.",
@@ -452,7 +582,7 @@ def compute_metrics(model, products, psets, footprints):
 
     return {
         "metrics_version": METRICS_VERSION,
-        "ground_reference_m": round(ground, 3),
+        "ground_reference_m": ground,
         "storeys": storeys,
         "storeys_above_ground": floors_above,
         "storeys_below_ground": len(storeys) - len(above),
@@ -464,12 +594,10 @@ def compute_metrics(model, products, psets, footprints):
         "min_setback_to_site": setback,
         # Zero parking spaces is indistinguishable from parking not being modelled.
         "parking_spaces": measure(len(parking), "u", "declared") if parking else None,
-        "min_door_width": lowest_of(doors, "m"),
-        "max_riser_height": lowest_of(risers, "m", key=max),
-        "min_tread_length": lowest_of(treads, "m"),
-        "min_space_clear_height": measure(lowest["height"][0], "m", lowest["height"][1], approximate=lowest["height"][1] == "geometry",
-                                          element=ref(lowest["p"]), instances=each([(s["height"][0], s) for s in rooms]), note=None if habitable else "Recinto más bajo del modelo; los recintos no tienen un uso reconocible.") if lowest else None,
-        # No IfcWindow at all usually means windows were not modelled, not that rooms lack them.
+        "min_door_width": door_width,
+        "max_riser_height": rise,
+        "min_tread_length": going,
+        "min_space_clear_height": room_height,
         "habitable_without_window": measure(len(windowless), "u", "geometry" if geometric else "declared", approximate=geometric,
                                             element=ref(windowless[0]["p"]) if windowless else None, instances=each([(1, s) for s in windowless]),
                                             note=", ".join(label(s) for s in windowless[:10]) or None) if habitable and windows else None,
@@ -631,7 +759,10 @@ def process(source, output):
         if not isinstance(metric, dict):
             continue
         if "instances" in metric:
-            metric["instances"] = [i for i in metric["instances"] if i["guid"] in persistent]
+            rows = metric["instances"]
+            metric["instances"] = [i for i in rows if i["guid"] in persistent]
+            if len(metric["instances"]) != len(rows) and any("source" in i for i in rows):
+                metric["partial"] = True
         if "element" in metric and metric["element"]["guid"] not in persistent:
             del metric["element"]
     write_json(output / "metrics.json", metrics)

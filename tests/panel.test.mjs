@@ -4,6 +4,17 @@ import {chromium} from 'playwright-core'
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 
+async function checkHover(button) {
+  await button.hover()
+  const colors=await button.evaluate(async el=>{
+    getComputedStyle(el).backgroundColor
+    await Promise.all(el.getAnimations().map(a=>a.finished))
+    const style=getComputedStyle(el)
+    return [style.backgroundColor,style.color,style.opacity]
+  })
+  assert.deepEqual(colors,['rgb(72, 32, 181)','rgb(255, 255, 255)','1'])
+}
+
 test('Panel compacto, cuenta, fuentes, citas y gestión del plan',async t=>{
   const browser=await chromium.launch({executablePath:process.env.CHROME_PATH})
   t.after(()=>browser.close())
@@ -37,6 +48,7 @@ test('Panel compacto, cuenta, fuentes, citas y gestión del plan',async t=>{
   await p.waitForSelector('#login:enabled')
   assert.ok(await p.locator('header img').evaluate(img=>img.naturalWidth>0))
   if(process.env.CAPTURE) await p.screenshot({path:'dist/acceso.png'})
+  await checkHover(p.locator('#login'))
   await p.click('#login')
   await p.waitForSelector('#account')
   assert.match(await p.textContent('#balance'),/3 consultas/)
@@ -228,7 +240,8 @@ async function reviewPanel(t){
             report:{inputs:{inventory:{titles:{},subjects:{},source:'Prueba',version:'1'}},results:[{status:'needs_review',title:'1',parameter:'Prueba',missing:[],citation_ids:[],source:'Prueba',rule_id:'ej'}],counts:{needs_review:1}}}
           if(window.testRefs&&response.report){
             const row=response.report.results[0]
-            row.instances=Object.keys(window.testRefs).map(global_id=>({global_id,status:'needs_review',detected:'0,55 m'}))
+            row.calculation='0,5500123 m · Límite 0,9 m'
+            row.instances=Object.keys(window.testRefs).map(global_id=>({global_id,status:'needs_review',detected:'0,55 m',calculation:row.calculation}))
             response.report.results.push({...row,rule_id:'other',status:'fails',instances:[]})
           }
           if(window.fail){response={error:window.fail};window.fail=''}
@@ -339,7 +352,7 @@ test('Rol manual prevalece sobre coordenadas y guarda la dirección SII solo al 
   assert.deepEqual(await p.evaluate(()=>actions.at(-1).payload.location),{commune:'Santiago',manzana:1234,predio:2})
   assert.equal(await p.evaluate(()=>window.saved),undefined)
   assert.match(await p.textContent('#writeHint'),/CALLE EJEMPLO 121, Santiago/)
-  assert.match(await p.textContent('#reviewNumbers'),/Constructibilidad · 51\nOcupación de suelo · 16,89/)
+  assert.match(await p.textContent('#reviewNumbers'),/Constructibilidad · 51,002\nOcupación de suelo · 16,894/)
   await p.click('#saveAddress')
   await p.waitForSelector('#saveAddress',{state:'hidden'})
   assert.equal(await p.evaluate(()=>window.saved),'CALLE EJEMPLO 121, Santiago')
@@ -516,8 +529,18 @@ test('Ubicar selecciona el conjunto o un elemento local y no reenvía el IFC ni 
   await p.click('#evaluate')
   await p.locator('#results details summary').first().click()
   const rows=p.locator('#results li details')
-  await rows.first().locator('summary').click()
+  await rows.first().locator(':scope > summary').click()
+  const raw=rows.first().locator(':scope > details').first()
+  await raw.getByText('Ver valores de cálculo').click()
+  assert.ok(await raw.getByText('0,5500123 m · Límite 0,9 m').isVisible())
+  const readings=rows.first().locator(':scope > details').last()
+  await readings.getByText('Mediciones observadas (2)').click()
+  await readings.getByText('Ver valores de cálculo').first().click()
+  assert.ok(await readings.getByText('0,5500123 m · Límite 0,9 m').first().isVisible())
+  assert.equal(await readings.locator('li').count(),2)
+  assert.ok((await readings.textContent()).includes(b))
   const button=p.getByRole('button',{name:'Ubicar en Archicad'})
+  await checkHover(button)
   await button.click()
   assert.equal(await p.evaluate(()=>window.located),a+'\n'+b)
   await p.getByLabel('Elementos observados').selectOption(b)

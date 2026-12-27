@@ -20,6 +20,20 @@ class Prefs:
 
 
 class InstallerTests(unittest.TestCase):
+    @unittest.skipIf(app.MAC, 'Windows CI installs the packaged IFC runtime')
+    def test_windows_motor_keeps_submillimetre_readings(self):
+        from motor.process_ifc import flight_dimensions, measure
+        import numpy as np
+        faces, vertices = [], []
+        for i in range(6):
+            n = len(vertices)
+            vertices.extend([(i*.30+x, y, i*.1815) for x,y in [(0,0),(.327,0),(.327,1),(0,1)]])
+            faces.extend([[n,n+1,n+2],[n,n+2,n+3]])
+        for scale in (1, .99):
+            rise, going = flight_dimensions(np.array(vertices)*[1,1,scale], np.array(faces))
+            self.assertAlmostEqual(measure(rise, "m", "geometry")["value"], .1815*scale, places=10)
+            self.assertAlmostEqual(going, .3, places=10)
+
     def test_win_registration(self):
         class Registry:
             db = {}
