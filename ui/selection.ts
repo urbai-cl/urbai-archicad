@@ -1,16 +1,23 @@
 export type References=Record<string,{id:string;type:string;storey?:string;name?:string}>
 type Item={global_id:string;type:string;location:string|null}
-type Row={element?:Item|null;instances?:Item[]}
+type Row={evidence_key?:string;detected?:string|null;explanation?:string;element?:Item|null;instances?:Item[]}
 
 // Hydrate only indices from the snapshot used for this draft, never arbitrary server IDs.
-export function localReport(data:unknown,refs:References){
+export function localReport(data:unknown,refs:References,evidence:Record<string,string>={}){
   const report=data as {results?:Row[]}
   const resolve=(item:Item)=>{
     if(!Object.hasOwn(refs,item.global_id))return null
     const ref=refs[item.global_id]
     return {...item,global_id:ref.id,type:ref.type,location:[ref.storey,ref.name].filter(Boolean).join(' · ')||null}
   }
-  return {...report,results:report.results?.map(row=>({...row,element:row.element?resolve(row.element):null,
+  const hydrate=(row:Row)=>{
+    const key=row.evidence_key
+    if(!key||row.detected||!Object.hasOwn(evidence,key))return row
+    return {...row,detected:evidence[key],explanation:row.explanation?.replace(
+      "Urbai todavía no comprueba esta exigencia con el modelo IFC.",
+      "Urbai todavía no compara esta exigencia automáticamente; el valor detectado resume lo que trae el modelo.")}
+  }
+  return {...report,results:report.results?.map(row=>({...hydrate(row),element:row.element?resolve(row.element):null,
     instances:row.instances?.flatMap(item=>resolve(item)??[])}))}
 }
 export function selectionMessage(code:string,count:number){

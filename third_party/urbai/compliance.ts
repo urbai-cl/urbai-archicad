@@ -1,10 +1,8 @@
 /** Cobro fijo al iniciar el análisis (ver docs/BIM_INTEGRATION.md: usage y reembolso parcial futuro). */
 export const ANALYSIS_CREDITS = 8
-// Una medida aproximada a menos del 5 % del límite (por encima o por debajo) pasa a "Revisar".
-export const NEAR_LIMIT_MARGIN = 0.05
 export const METRICS_VERSION = 1
 // Subirla reclasifica los análisis completados con sus medidas y límites guardados, sin volver a llamar al agente ni cobrar.
-export const EVALUATION_VERSION = 5
+export const EVALUATION_VERSION = 8
 
 export type ComplianceStatus = "complies" | "fails" | "needs_review" | "not_verifiable" | "not_applicable"
 export const STATUS_ORDER: ComplianceStatus[] = ["fails", "needs_review", "not_verifiable", "complies", "not_applicable"]
@@ -12,21 +10,29 @@ export const STATUS_LABELS: Record<ComplianceStatus, string> = {
   complies: "Cumple", fails: "No cumple", needs_review: "Revisar", not_verifiable: "Sin antecedentes", not_applicable: "No aplica",
 }
 
+interface Reading {
+  value: number
+  source?: "geometry" | "declared"
+  declared_value?: number
+  geometry_value?: number
+}
 export interface Measure {
+  partial?: boolean
   value: number; unit: string; source: "declared" | "geometry" | "user"; approximate: boolean; note?: string
   // Reads the value in words when a bare number says little (e.g. "0 de 6 locales habitables sin ventana al exterior").
   label?: string
   element?: ElementRef
-  instances?: (ElementRef & { value: number })[]
+  instances?: (ElementRef & Reading)[]
 }
 export interface ElementRef { type: string; guid: string; name: string | null; storey: string | null }
 /** Elemento del modelo que no cumple o requiere revisión dentro de una observación. */
-export interface Instance { global_id: string; type: string; location: string | null; detected: string; difference: string | null; status: "fails" | "needs_review" }
+export interface Instance { calculation?: string; global_id: string; type: string; location: string | null; detected: string; difference: string | null; status: "fails" | "needs_review" }
 export interface Metrics { metrics_version: number; failed?: boolean; [key: string]: unknown }
 export interface Citation { id: string; article: string; quote: string; file_id?: string | null; label?: string | null; title?: string | null; vector_store_id?: string | null }
 export interface Limit {
   check_id: string; status: "found" | "not_found" | "not_applicable"; comparator: "max" | "min" | "text"
   value: number | null; unit: string | null; condition: string | null; needs_review: boolean; citation_ids: string[]
+  lower_bound?: number
 }
 export interface PredialInput { rol: string; destino: string | null; sup_terreno: number | null; sup_construida: number | null; source: string | null }
 export interface AnalysisInputs { site_area?: number | null; destination?: string | null; outside_prc?: boolean; profile?: Profile; predial?: PredialInput | null }
@@ -34,14 +40,14 @@ export interface CheckResult {
   check_id: string; label: string; group: "prc" | "oguc"; status: ComplianceStatus
   measured: Measure | null; limit: Pick<Limit, "comparator" | "value" | "unit" | "condition"> | null
   citation_ids: string[]; reason: string | null
-  instances?: (ElementRef & { value: number; status: "fails" | "needs_review" })[]
+  instances?: (ElementRef & Reading & { comparedTo?: number; status: "fails" | "needs_review" })[]
 }
 type Sources = { vs_ids: string[]; file_names: string[] }
 export const STEPS = ["Medidas del modelo", "Zona y normas aplicables", "Límites del PRC", "Límites de la OGUC", "Comparación con los límites", "Resumen del análisis"]
 export interface Analysis {
   id: string; project_id: string; user_id: string; model_version_id: string; run_id: string
   status: "running" | "completed" | "failed"; step: number; lease_until: string | null; credits: number; refunded_at: string | null
-  inputs: AnalysisInputs & { version?: number; filename?: string; evaluation?: number; zone?: string | null; prc?: Sources | null; oguc?: Sources | null; project_type?: string | null
+  inputs: AnalysisInputs & { commune_id?: number; version?: number; filename?: string; evaluation?: number; zone?: string | null; prc?: Sources | null; oguc?: Sources | null; project_type?: string | null
     profile?: Profile; inventory?: { source: string; version: string; reviewed: boolean; titles: Record<string, string>; chapters: Record<string, string>; subjects: Record<string, string> } }
   metrics: Metrics | null; limits: { limits: Limit[]; citations: Citation[] } | null
   // Analyses made before the normative inventory stored CheckResult[]; the UI asks to run them again.
@@ -235,6 +241,57 @@ const UNITS: Record<string, string[]> = {
 }
 const sameUnit = (expected: string, actual: string | null) => (UNITS[expected] ?? [expected]).includes((actual ?? "").trim().toLowerCase())
 
+// The destination-specific search can miss the general evacuation rule. Only
+// fill missing limits from an unambiguous inventory row, preserving its citation.
+export function evacuationLimits(part: { limits: Limit[]; citations: Citation[] }, inventory: Inventory, offset: number) {
+  const rule = inventory.rules.find(r => r.id === "oguc-4.2.11-2" && r.kind === "requirement" && r.article === "4.2.11")
+  const match = rule?.parameter.match(/^Peldaños: huella ≥(0,\d+) m, contrahuella (0,\d+)-(0,\d+) m en vías de evacuación\.$/)
+  if (!rule || !match) return part
+  const [going, low, high] = match.slice(1).map(v => Number(v.replace(",", ".")))
+  if (!(going > 0 && low > 0 && high > low)) return part
+  const id = `S${offset + part.citations.length + 1}`
+  let used = false
+  const limits = part.limits.map((limit): Limit => {
+    if (limit.status !== "not_found" || !["stair_riser", "stair_tread"].includes(limit.check_id)) return limit
+    used = true
+    const rise = limit.check_id === "stair_riser"
+    return { ...limit, status: "found", comparator: rise ? "max" : "min", value: rise ? high : going,
+      ...(rise ? { lower_bound: low } : {}), unit: "m", citation_ids: [id], needs_review: false,
+      condition: "Regla general del inventario para peldaños en vías de evacuación. Confirmar en planos la función del tramo y las exigencias particulares." }
+  })
+  if (!used) return part
+  const citation = { id, article: "Art. 4.2.11, numeral 2", quote: rule.parameter, label: `Inventario ${inventory.source} ${inventory.version}` }
+  return { limits, citations: [...part.citations, citation] }
+}
+
+// One hundredth of a micrometre, for floating point noise only. No construction allowance.
+const numericNoise = (unit: string) => unit === "m" ? 1e-8 : 0
+const conflict = (v: Reading) => v.declared_value != null || v.geometry_value != null
+const isStep = (id: string) => id === "stair_riser" || id === "stair_tread"
+const digits = (unit: string) => unit === "m" || unit === "coef" ? 3 : unit === "%" ? 1 : 2
+const decimal = (value: number, places: number) => value.toLocaleString("es-CL", { maximumFractionDigits: places })
+const mm = (metres: number) => decimal(metres * 1000, 1) + " mm"
+const reading = (id: string, value: number, unit: string) => isStep(id) ? mm(value) : withUnit(value, unit)
+const rawUnit = (v: number, unit: string) => String(v).replace(".", ",") + (UNIT_LABEL[unit] ?? " " + unit)
+const calculation = (id: string, value: number, unit: string, limit?: number | null) => {
+  const raw = rawUnit(value, unit)
+  const detail = isStep(id) ? decimal(value * 1000, 6) + " mm · " + raw : raw
+  return limit == null ? detail : detail + " · Límite " + rawUnit(limit, unit)
+}
+
+// Internal review triggers for estimates only. They never change the comparison limit.
+// Units are metres, absolute coefficient units and percentage points, respectively.
+const reviewBands: Partial<Record<string, number>> = {
+  stair_riser: .001, stair_tread: .001, railing_height: .005,
+  min_clear_height: .01, beam_clear_height: .01, max_height: .01,
+  setback: .02, corridor_width: .02, corridor_turn: .02, bedroom_window_clearance: .02,
+  constructibility: .005, ground_occupation: .005, ramp_slope: .1,
+}
+function reviewBand(id: string, m: Measure) {
+  if (!m.approximate || m.source === "user") return 0
+  return reviewBands[id] ?? 0
+}
+
 export function classify(check: CheckDef, measured: Measured, limit: Limit | undefined, inputs: AnalysisInputs = {}): CheckResult {
   const base = { check_id: check.id, label: check.label, group: check.group, citation_ids: limit?.citation_ids ?? [],
     measured: "missing" in measured ? null : measured,
@@ -251,13 +308,29 @@ export function classify(check: CheckDef, measured: Measured, limit: Limit | und
   if (limit.comparator === "text" || limit.value === null) return result("needs_review", `El documento no fija un valor numérico${limit.condition ? `: ${limit.condition}` : "."}`)
   if (!sameUnit(check.unit, limit.unit)) return result("needs_review", `El límite viene en "${limit.unit}" y la medida en ${check.unit}.`)
   const value = limit.value, max = (check.comparator ?? limit.comparator) === "max"
-  const required = check.requiredText?.(value) ?? `${max ? "máximo" : "mínimo"} ${withUnit(value, check.unit)}`
-  const detected = measured.label ?? withUnit(measured.value, check.unit)
+  const required = check.requiredText?.(value) ?? `${max ? "máximo" : "mínimo"} ${reading(check.id, value, check.unit)}`
+  const detected = measured.label ?? reading(check.id, measured.value, check.unit)
+  if (check.id === "stair_riser" && limit.lower_bound != null &&
+      (measured.value < limit.lower_bound - numericNoise(check.unit) ||
+       (reviewBand(check.id, measured) > 0 && Math.abs(measured.value - limit.lower_bound) <= reviewBand(check.id, measured) + 1e-12 &&
+        Math.abs(measured.value - limit.lower_bound) < Math.abs(measured.value - value)))) {
+    const lower = { ...limit, lower_bound: undefined, value: limit.lower_bound, comparator: "min" as const }
+    return classify(check, measured, lower, inputs)
+  }
   const caveat = limit.condition ? ` Condición del documento: ${limit.condition.replace(/\.$/, "")}.` : ""
   const slack = max ? value - measured.value : measured.value - value
-  if (measured.approximate && Math.abs(slack) < Math.abs(value) * NEAR_LIMIT_MARGIN) return result("needs_review",
-    `La medida es aproximada${measured.note ? ` (${measured.note.replace(/\.$/, "")})` : ""}: ${detected} frente a ${required}, una diferencia dentro del error de medición.`)
-  if (slack < 0) return check.reviewIfFails ? result("needs_review", `${detected} frente a ${required}. ${check.reviewIfFails}`) : result("fails", `${detected} frente a ${required}.${caveat}`)
+  if (check.id === "door_width" && measured.approximate)
+    return result("needs_review", `${detected} frente a ${required}. El ancho exterior de la puerta no acredita el ancho libre de paso.`)
+  const band = reviewBand(check.id, measured)
+  if (band > 0 && Math.abs(slack) <= band + 1e-12) {
+    const width = check.unit === "m" ? mm(band) : check.unit === "%" ? fmt(band) + " puntos porcentuales" : withUnit(band, check.unit)
+    return result("needs_review", `${detected} frente a ${required}. La estimación está a ${width} o menos de un límite. Verifica la medida en el modelo.`)
+  }
+  if (slack < -numericNoise(check.unit)) return check.reviewIfFails ? result("needs_review", `${detected} frente a ${required}. ${check.reviewIfFails}`) : result("fails", `${detected} frente a ${required}.${caveat}`)
+  // A setback, heritage buffer or additional height is not a second absolute cap.
+  // Keep the cited condition visible without presenting its numbers as limits.
+  if (check.id === "max_height" && limit.needs_review)
+    return result("needs_review", `${detected} frente al límite general (${required}). Confirma qué condiciones de altura corresponden al predio.${caveat}`)
   const stricter = alternatives(limit).filter(n => max ? measured.value > n : measured.value < n)
   const others = stricter.map(n => withUnit(n, check.unit)).join(" o ")
   if (stricter.length && check.stricterNote) return result("complies",
@@ -272,16 +345,37 @@ export function classify(check: CheckDef, measured: Measured, limit: Limit | und
 // Un campo "alternatives" estructurado en la respuesta del agente reemplazaría esta lectura.
 function alternatives(limit: Limit) {
   const value = limit.value!
-  return [...(limit.condition ?? "").matchAll(/\d+(?:[.,]\d+)?/g)].map(n => Number(n[0].replace(",", ".")))
-    .filter(n => value > 0 && n >= value / 5 && n <= value * 5 && (limit.comparator === "max" ? n < value : n > value))
+  const pattern = limit.check_id === "max_height"
+    ? /\d+(?:[.,]\d+)?(?=\s*(?:m|metros?)\b(?!\s+(?:adicionales|de ancho|de franja)))/gi
+    : /\d+(?:[.,]\d+)?/g
+  const numbers = [...(limit.condition ?? "").matchAll(pattern)]
+    .filter(n => limit.check_id !== "max_height" || !/(?:franja|ancho|deslinde|distancia|retiro)\s+(?:de\s+)?$/i.test(n.input.slice(0, n.index)))
+    .map(n => Number(n[0].replace(",", ".")))
+  return [...new Set(numbers)].filter(n => value > 0 && n >= value / 5 && n <= value * 5 && (limit.comparator === "max" ? n < value : n > value))
 }
 
 export function evaluate(metrics: Metrics, limits: Limit[], inputs: AnalysisInputs): CheckResult[] {
   const byId = new Map(limits.map(l => [l.check_id, l]))
   return CHECKS.map(check => {
-    const measured = check.measure(metrics, inputs), limit = byId.get(check.id)
+    const limit = byId.get(check.id)
+    let measured = check.measure(metrics, inputs)
+    if (check.id === "stair_riser" && limit?.lower_bound != null && !("missing" in measured)) {
+      const low = measured.instances?.reduce((a,b) => a.value < b.value ? a : b, measured.instances[0])
+      if (low && limit.value != null) {
+        const lower = classify(check, { ...measured, value: low.value }, limit, inputs)
+        const upper = classify(check, measured, limit, inputs)
+        if (STATUS_ORDER.indexOf(lower.status) < STATUS_ORDER.indexOf(upper.status))
+          measured = { ...measured, value: low.value, element: low }
+      }
+    }
     const gate = check.applies?.(metrics, inputs)
-    const classified = classify(check, measured, limit, inputs)
+    let classified = classify(check, measured, limit, inputs)
+    if (!("missing" in measured) && classified.status === "complies" &&
+        (measured.partial || measured.instances?.some(conflict))) {
+      classified = { ...classified, status: "needs_review", reason: measured.partial
+        ? "Cobertura parcial. Confirma los elementos pendientes antes de validar el conjunto."
+        : "La geometría y los datos declarados difieren. Verifica la medida en el modelo." }
+    }
     if (gate && gate.status !== "needs_review") return { ...classified, status: gate.status, reason: gate.reason }
     // Unsure whether it applies: what the model measures still goes along, but nothing is a firm failure.
     const result = gate && ["complies", "fails", "needs_review"].includes(classified.status)
@@ -289,8 +383,12 @@ export function evaluate(metrics: Metrics, limits: Limit[], inputs: AnalysisInpu
     if ("missing" in measured || !measured.instances || (result.status !== "fails" && result.status !== "needs_review")) return result
     // Counts (rooms without a window) flag every counted element; measures compare each element with the limit.
     const instances = measured.instances.flatMap(({ value, ...element }) => {
-      const status = check.unit === "u" ? result.status : classify(check, { ...measured, value }, limit, inputs).status
-      return status === "fails" || status === "needs_review" ? [{ ...element, value, status: gate ? "needs_review" as const : status }] : []
+      const individual = check.unit === "u" ? result : classify(check, { ...measured, value }, limit, inputs)
+      const comparison = individual.status
+      const status = comparison === "complies" && conflict({ ...element, value }) ? "needs_review" : comparison
+      const comparedTo = individual.limit?.value != null && individual.limit.value !== result.limit?.value
+        ? { comparedTo: individual.limit.value } : {}
+      return status === "fails" || status === "needs_review" ? [{ ...element, ...comparedTo, value, status: gate ? "needs_review" as const : status }] : []
     })
     return { ...result, instances }
   })
@@ -298,13 +396,18 @@ export function evaluate(metrics: Metrics, limits: Limit[], inputs: AnalysisInpu
 
 // Dos llamadas al agente (PRC y OGUC) numeran sus citas desde S1: se desplazan para que no choquen.
 export function offsetCitations(limits: Limit[], citations: Citation[], offset: number) {
-  const id = (old: string) => `S${Number(old.slice(1)) + offset}`
+  const ids = new Map(citations.map((citation, i) => [citation.id, `S${offset + i + 1}`]))
+  const id = (old: string) => {
+    const next = ids.get(old)
+    if (!next) throw Error("INVALID_LIMITS")
+    return next
+  }
   return { limits: limits.map(l => ({ ...l, citation_ids: l.citation_ids.map(id) })), citations: citations.map(c => ({ ...c, id: id(c.id) })) }
 }
 
 export const fmt = (value: number) => value.toLocaleString("es-CL", { maximumFractionDigits: 2 })
 const UNIT_LABEL: Record<string, string> = { m: " m", m2: " m²", coef: "", pisos: " pisos", u: "", estacionamientos: "", "%": " %", "W/m2K": " W/m²K", personas: " personas", "°": "°" }
-export const withUnit = (value: number, unit: string | null) => `${fmt(value)}${unit && unit in UNIT_LABEL ? UNIT_LABEL[unit] : unit ? ` ${unit}` : ""}`
+export const withUnit = (value: number, unit: string | null) => `${decimal(value, digits(unit ?? ""))}${unit && unit in UNIT_LABEL ? UNIT_LABEL[unit] : unit ? ` ${unit}` : ""}`
 
 // ---- Inventario normativo: cada disposición de la OGUC (lib/oguc-inventory.json) más los parámetros del instrumento territorial.
 
@@ -322,7 +425,7 @@ export interface Profile {
   // The IFC does not say whether the work is new, an extension, etc.: it is assumed and shown as such.
   intervention: string; destinations: string[] | null; territory: "urban" | "rural" | null
   conditions: Record<string, boolean>; instrument: string | null
-  facts: { label: string; value: string }[]; missing_bim: string[]
+  facts: { label: string; value: string; calculation?: string }[]; missing_bim: string[]
   // Only when the commune has a single zone in the MINVU list.
   thermal_zone?: string | null
 }
@@ -331,6 +434,8 @@ export interface Observation {
   rule_id: string; title: number; chapter: string | null; article: string | null; numeral: string | null; subject: string
   source: string; instrument: string | null
   element: { type: string; global_id: string | null; location: string | null } | null
+  calculation?: string
+  evidence_key?: string
   instances?: Instance[]
   parameter: string; required: string | null; detected: string | null; difference: string | null
   status: ComplianceStatus; explanation: string; recommendation: string | null; missing: string[]
@@ -445,7 +550,7 @@ export function profileOf(metrics: Metrics, project: { type: string | null; outs
     ...([["storeys_above_ground", "Pisos sobre terreno", "pisos"], ["height_above_ground", "Altura total", "m"], ["built_area_total", "Superficie construida total", "m2"],
       ["built_area_above_ground", "Superficie construida sobre terreno", "m2"], ["footprint_area", "Huella", "m2"], ["site_area", "Superficie del predio (IFC)", "m2"],
       ["parking_spaces", "Estacionamientos modelados", "u"]] as const)
-      .flatMap(([key, label, unit]) => { const m = measure(key); return m ? [{ label, value: `${withUnit(m.value, unit)}${m.approximate ? " (aprox.)" : ""}` }] : [] }),
+      .flatMap(([key, label, unit]) => { const m = measure(key); return m ? [{ label, calculation: rawUnit(m.value, unit), value: `${withUnit(m.value, unit)}${m.approximate ? " (aprox.)" : ""}` }] : [] }),
     ...(below !== null ? [{ label: "Subterráneos", value: String(below) }] : []),
     ...(typeof metrics.spaces === "number" ? [{ label: "Recintos (IfcSpace)", value: String(metrics.spaces) }] : []),
     ...(Object.keys(uses).length ? [{ label: "Recintos por uso", value: Object.entries(uses).map(([u, v]) => `${u.replace(/_/g, " ")}: ${v.count}`).join(", ") }] : []),
@@ -490,31 +595,58 @@ export function applicability(rule: Rule, p: Profile): Pick<Observation, "status
 
 const MODEL_REVIEW = "Verificación profesional en el modelo o en los planos"
 const measuredText = (m: Measure) => `${m.label ?? withUnit(m.value, m.unit)}${m.approximate ? " (aprox.)" : ""}`
-const limitText = (l: NonNullable<CheckResult["limit"]>) => l.value == null ? null : `${l.comparator === "max" ? "máximo" : "mínimo"} ${withUnit(l.value, l.unit)}`
+const limitText = (id: string, l: NonNullable<CheckResult["limit"]>) => l.value == null ? null : `${l.comparator === "max" ? "máximo" : "mínimo"} ${reading(id, l.value, l.unit ?? "")}`
 const CHECK_EXPLANATION: Partial<Record<ComplianceStatus, string>> = {
   complies: "La medida del modelo cumple el límite.", fails: "La medida del modelo no cumple el límite.",
 }
 
-function fromCheck(rule: Rule, r: CheckResult): Pick<Observation, "element" | "instances" | "required" | "detected" | "difference" | "status" | "explanation" | "recommendation" | "missing" | "confidence" | "validation" | "citation_ids"> {
+function fromCheck(rule: Rule, r: CheckResult): Pick<Observation, "calculation" | "element" | "instances" | "required" | "detected" | "difference" | "status" | "explanation" | "recommendation" | "missing" | "confidence" | "validation" | "citation_ids"> {
   const e = r.measured?.element
   const custom = CHECKS.find(c => c.id === r.check_id)?.requiredText
-  const required = r.limit ? (custom && r.limit.value != null ? custom(r.limit.value) : limitText(r.limit)) : null
-  const detected = r.measured ? `${measuredText(r.measured)}${r.measured.note ? ` · ${r.measured.note}` : ""}` : null
-  const delta = r.measured && r.limit?.value != null ? r.measured.value - r.limit.value : null
+  const required = r.limit ? (custom && r.limit.value != null ? custom(r.limit.value) : limitText(r.check_id, r.limit)) : null
+  const step = isStep(r.check_id)
+  const rows = r.measured?.instances ?? []
+  const geometric = rows.filter(i => i.source === "geometry").length
+  const declared = rows.filter(i => i.source === "declared").length
+  const conflicts = rows.filter(conflict).length
+  const origin = r.measured && ({ geometry: "Geometría", declared: "Declaración IFC", user: "Dato confirmado" })[r.measured.source]
+  const trace = [
+    geometric || declared ? `Geometría: ${geometric} · Declaración IFC: ${declared}` : null,
+    conflicts ? `Discrepancias con el IFC: ${conflicts}` : null,
+    r.measured?.partial ? "Cobertura parcial" : null,
+    r.check_id === "door_width" && r.measured?.approximate ? "Ancho exterior, confirmar paso libre" : null,
+  ].filter(Boolean).join(" · ")
+  const detected = r.measured ? `${step ? mm(r.measured.value) + (r.measured.approximate ? " (aprox.)" : "") : measuredText(r.measured)}${r.measured.note ? ` · ${r.measured.note}` : ""}${trace ? " · " + trace : ""}` : null
+  const comparable = r.limit && sameUnit(CHECKS.find(c => c.id === r.check_id)?.unit ?? "", r.limit.unit)
+  const delta = r.measured && r.limit?.value != null && comparable ? r.measured.value - r.limit.value : null
   const approximate = !!r.measured?.approximate
+  const difference = (v: number) => {
+    const unit = r.measured!.unit
+    const d = Math.abs(v) <= numericNoise(unit) ? 0 : v
+    const resolution = step ? .0001 : 10 ** -digits(unit)
+    const show = (n: number) => reading(r.check_id, n, unit)
+    if (d !== 0 && Math.abs(d) < resolution / 2)
+      return (d > 0 ? "Por encima en menos de " : "Por debajo en menos de ") + show(resolution)
+    return (d > 0 ? "+" : "") + show(d)
+  }
   return {
+    calculation: r.measured ? calculation(r.check_id, r.measured.value, r.measured.unit, comparable ? r.limit?.value : null) : undefined,
     required, detected, status: r.status, citation_ids: r.citation_ids,
     element: e ? { type: e.type, global_id: e.guid, location: [e.storey, e.name].filter(Boolean).join(" · ") || null } : null,
     instances: r.instances?.map(i => ({ global_id: i.guid, type: i.type, location: [i.storey, i.name].filter(Boolean).join(" · ") || null, status: i.status,
-      detected: r.check_id === "habitable_window" ? "Sin ventana al exterior" : withUnit(i.value, r.measured!.unit),
-      difference: r.limit?.value != null && r.check_id !== "habitable_window" && Math.abs(i.value - r.limit.value) >= 0.005 ? `${i.value > r.limit.value ? "+" : ""}${withUnit(Math.round((i.value - r.limit.value) * 1000) / 1000, r.measured!.unit)}` : null })),
-    difference: delta === null ? null : `${delta > 0 ? "+" : ""}${withUnit(Math.round(delta * 1000) / 1000, r.measured!.unit)}`,
-    explanation: r.reason ?? CHECK_EXPLANATION[r.status] ?? "",
+      calculation: calculation(r.check_id, i.value, r.measured!.unit, comparable ? i.comparedTo ?? r.limit?.value : null)
+        + (i.declared_value != null ? " · IFC " + rawUnit(i.declared_value, "m") : i.geometry_value != null ? " · Geometría " + rawUnit(i.geometry_value, "m") : ""),
+      detected: (r.check_id === "habitable_window" ? "Sin ventana al exterior" : step ? mm(i.value) : withUnit(i.value, r.measured!.unit))
+        + (i.source === "geometry" ? " · Geometría" : i.source === "declared" ? " · IFC" : "")
+        + (i.declared_value != null ? " · IFC " + reading(r.check_id, i.declared_value, "m") : i.geometry_value != null ? " · Geometría " + reading(r.check_id, i.geometry_value, "m") : ""),
+      difference: comparable && r.limit?.value != null && r.check_id !== "habitable_window" ? difference(i.value - (i.comparedTo ?? r.limit.value)) : null })),
+    difference: delta === null ? null : difference(delta),
+    explanation: [r.reason ?? CHECK_EXPLANATION[r.status], origin && !geometric && !declared ? `Origen de la medida · ${origin}.` : null].filter(Boolean).join(" "),
     recommendation: r.status === "fails" ? `Ajustar el proyecto para cumplir: ${rule.parameter}${required ? ` (${required})` : ""}.`
       : r.status === "needs_review" ? "Revisar con un profesional antes de ingresar el permiso." : null,
     missing: r.status === "not_verifiable" ? (r.measured ? rule.required_info : [r.reason ?? "Medida del modelo"]) : [],
-    confidence: r.status === "not_verifiable" ? "baja" : r.status === "needs_review" || approximate ? "media" : "alta",
-    validation: r.status !== "complies" || approximate,
+    confidence: r.status === "not_verifiable" ? "baja" : r.status === "needs_review" || approximate || conflicts || r.measured?.partial ? "media" : "alta",
+    validation: step || r.status !== "complies" || approximate,
   }
 }
 
@@ -551,19 +683,20 @@ export function observe(rules: Rule[], profile: Profile, checks: CheckResult[], 
     if (linked.length) {
       const parts = linked.map(c => ({ label: c.label, ...fromCheck(rule, c) }))
       const worst = parts.reduce((a, b) => STATUS_ORDER.indexOf(b.status) < STATUS_ORDER.indexOf(a.status) ? b : a)
-      const join = (key: "required" | "detected" | "difference") => parts.filter(p => p[key]).map(p => `${p.label}: ${p[key]}`).join(" · ") || null
-      return { ...base, ...worst, required: join("required"), detected: join("detected"), difference: join("difference"),
+      const join = (key: "required" | "detected" | "difference" | "calculation") => parts.filter(p => p[key]).map(p => `${p.label}: ${p[key]}`).join(" · ") || null
+      return { ...base, ...worst, calculation: join("calculation") ?? undefined, required: join("required"), detected: join("detected"), difference: join("difference"),
         explanation: [...new Set(parts.map(p => p.explanation).filter(Boolean))].join(" "),
         missing: [...new Set(parts.flatMap(p => p.missing))], instances: parts.flatMap(p => p.instances ?? []), citation_ids: [...new Set(parts.flatMap(p => p.citation_ids))],
         validation: parts.some(p => p.validation) }
     }
-    const found = rule.kind === "requirement" && rule.ifc !== "no" ? evidence[rule.subject] ?? null : null
+    const key = rule.kind === "requirement" && rule.ifc !== "no" ? rule.subject : null
+    const found = key ? evidence[key] ?? null : null
     const why = rule.kind === "procedure" ? "Antecedente de tramitación: no se comprueba con el modelo IFC."
       : rule.ifc === "no" ? "Requiere antecedentes que no están en el modelo IFC."
       : found ? "Urbai todavía no compara esta exigencia automáticamente; el valor detectado resume lo que trae el modelo."
       : "Urbai todavía no comprueba esta exigencia con el modelo IFC."
     const missing = rule.required_info.length ? rule.required_info : [MODEL_REVIEW]
-    return { ...base, detected: found, status: "not_verifiable" as const, explanation: `${why}${rule.applies_if ? ` Aplica si: ${rule.applies_if}.` : ""}`,
+    return { ...base, ...(key ? { evidence_key: key } : {}), detected: found, status: "not_verifiable" as const, explanation: `${why}${rule.applies_if ? ` Aplica si: ${rule.applies_if}.` : ""}`,
       missing, recommendation: `Incorporar: ${missing.join("; ")}.`, confidence: "baja" as const, validation: true }
   })
 }
@@ -621,7 +754,7 @@ export function analysisChatContext(analysis: Pick<Analysis, "inputs" | "results
     const worst = [...m.instances].sort((a, b) => comparators.get(c.id) === "max" ? b.value - a.value : a.value - b.value)
     const picked = [...new Set([...worst.slice(0, 8), ...m.instances.filter(i => named([i.guid, i.name, i.storey]))])]
     return [`- ${c.label} (${m.instances.length} elementos medidos${m.approximate ? ", medida aproximada" : ""}): ${
-      picked.map(i => `${i.type} ${i.guid}${[i.storey, i.name].filter(Boolean).length ? ` (${[i.storey, i.name].filter(Boolean).join(" · ")})` : ""} ${withUnit(i.value, m.unit)}`).join("; ")}`]
+      picked.map(i => `${i.type} ${i.guid}${[i.storey, i.name].filter(Boolean).length ? ` (${[i.storey, i.name].filter(Boolean).join(" · ")})` : ""} ${reading(c.id, i.value, m.unit)}`).join("; ")}`]
   })
   return [...lines, ...(measured.length ? ["Medidas por elemento:", ...measured] : [])].join("\n")
 }

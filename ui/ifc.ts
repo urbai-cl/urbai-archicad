@@ -105,7 +105,7 @@ export function parseIfc(text:string){
   for(const group of Object.values(groups)){
     for(const field of ['width','height'] as const){
       const range=group[field]
-      if(range)group[field]=range.map(v=>Math.round(v*factor*1000))
+      if(range)group[field]=range.map(v=>v*factor*1000)
     }
   }
   return JSON.stringify({levels,groups})
